@@ -1,0 +1,59 @@
+Task 1 | host=DESKTOP-75A3FUF user=szhan cpus=12 os=Windows start_method=spawn log=logs/task1.jsonl
+Telemetry backend: os.times+K32GetProcessMemoryInfo
+[calibration] target T1 in [180.0, 210.0] s
+  probe n=     2,000     0.017 s  (121,202 paths/s)
+  probe n=     4,000     0.023 s  (173,560 paths/s)
+  probe n=     8,000     0.037 s  (214,399 paths/s)
+  probe n=    16,000     0.073 s  (218,896 paths/s)
+  probe n=    32,000     0.171 s  (187,165 paths/s)
+  probe n=    64,000     0.336 s  (190,514 paths/s)
+  probe n=   128,000     0.682 s  (187,660 paths/s)
+  probe n=   256,000     1.359 s  (188,397 paths/s)
+  probe n=   512,000     2.607 s  (196,418 paths/s)
+  probe n= 1,024,000     8.935 s  (114,599 paths/s)
+  check #1: p=1, N1=22,346,857 ...
+    T1 = 135.07 s -> adjusting N1
+  check #2: p=1, N1=32,262,803 ...
+    T1 = 150.10 s -> adjusting N1
+  check #3: p=1, N1=41,913,307 ...
+    T1 = 223.02 s -> adjusting N1
+  check #4: p=1, N1=36,647,635 ...
+    T1 = 221.69 s -> adjusting N1
+  check #5: p=1, N1=32,236,020 ...
+    T1 = 193.88 s -> ACCEPTED
+[calibration] N1 = 32,236,020 paths per worker
+
+p=1 trial 1/3: W(p)=1*N1=32,236,020 paths ...
+  Tp=  164.84s  Tsetup=0.4243  Tpar=164.41  Tred=0.0006  alpha=0.002578  S=1.0000  est=0.795667+-0.000031  sha=89a93eedf390
+p=1 trial 2/3: W(p)=1*N1=32,236,020 paths ...
+  Tp=  106.75s  Tsetup=0.2558  Tpar=106.49  Tred=0.0006  alpha=0.002402  S=1.0000  est=0.795667+-0.000031  sha=89a93eedf390
+p=1 trial 3/3: W(p)=1*N1=32,236,020 paths ...
+  Tp=  107.91s  Tsetup=0.2494  Tpar=107.66  Tred=0.0006  alpha=0.002316  S=1.0000  est=0.795667+-0.000031  sha=89a93eedf390
+p=2 trial 1/3: W(p)=2*N1=64,472,040 paths ...
+  Tp=  136.83s  Tsetup=0.2422  Tpar=136.59  Tred=0.0005  alpha=0.001774  S=1.9982  est=0.795647+-0.000022  sha=e4271968d197
+p=2 trial 2/3: W(p)=2*N1=64,472,040 paths ...
+  Tp=  139.25s  Tsetup=0.2697  Tpar=138.98  Tred=0.0008  alpha=0.001942  S=1.9981  est=0.795647+-0.000022  sha=e4271968d197
+p=2 trial 3/3: W(p)=2*N1=64,472,040 paths ...
+  Tp=  137.00s  Tsetup=0.2683  Tpar=136.73  Tred=0.0006  alpha=0.001963  S=1.9980  est=0.795647+-0.000022  sha=e4271968d197
+p=4 trial 1/3: W(p)=4*N1=128,944,080 paths ...
+  Tp=  173.11s  Tsetup=0.2770  Tpar=172.84  Tred=0.0005  alpha=0.001603  S=3.9952  est=0.795649+-0.000016  sha=4382207c5e52
+p=4 trial 2/3: W(p)=4*N1=128,944,080 paths ...
+  Tp=  183.86s  Tsetup=0.2819  Tpar=183.58  Tred=0.0006  alpha=0.001536  S=3.9954  est=0.795649+-0.000016  sha=4382207c5e52
+p=4 trial 3/3: W(p)=4*N1=128,944,080 paths ...
+  Tp=  191.20s  Tsetup=0.3025  Tpar=190.89  Tred=0.0006  alpha=0.001585  S=3.9952  est=0.795649+-0.000016  sha=4382207c5e52
+p=8 trial 1/3: W(p)=8*N1=257,888,160 paths ...
+  Tp=  243.98s  Tsetup=0.3974  Tpar=243.58  Tred=0.0007  alpha=0.001632  S=7.9886  est=0.795653+-0.000011  sha=39b52750c06d
+p=8 trial 2/3: W(p)=8*N1=257,888,160 paths ...
+  Tp=  238.62s  Tsetup=0.3456  Tpar=238.27  Tred=0.0004  alpha=0.001450  S=7.9898  est=0.795653+-0.000011  sha=39b52750c06d
+p=8 trial 3/3: W(p)=8*N1=257,888,160 paths ...
+  Tp=  238.17s  Tsetup=0.4106  Tpar=237.76  Tred=0.0006  alpha=0.001727  S=7.9879  est=0.795653+-0.000011  sha=39b52750c06d
+
+ p | W(p)/W1 |  Tp mean (s) |  alpha_p  | E_weak | S_scaled | p*E_weak | hash same
+---+---------+--------------+-----------+--------+----------+----------+----------
+ 1 |       1 |       126.50 |  0.002432 | 1.0000 |   1.0000 |   1.0000 |      True
+ 2 |       2 |       137.70 |  0.001893 | 0.9187 |   1.9981 |   1.8374 |      True
+ 4 |       4 |       182.72 |  0.001575 | 0.6923 |   3.9953 |   2.7692 |      True
+ 8 |       8 |       240.26 |  0.001603 | 0.5265 |   7.9888 |   4.2121 |      True
+
+Trial execution: 2061.5 s, calibration: 923.8 s, script wall time: 50.0 min
+Log written to C:\Users\szhan\paralcomp\314_10.09.2026\week14\logs\task1.jsonl
