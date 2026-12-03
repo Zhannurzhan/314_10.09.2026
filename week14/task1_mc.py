@@ -11,10 +11,17 @@ Kernel (Feynman-Kac path integral):
 
 Weak scaling: every worker always computes N1 paths, so W(p) = p * N1.
 
+Works on Windows, Linux and macOS.
+  * Linux/macOS: telemetry from resource.getrusage (incl. context switches).
+  * Windows: CPU times from os.times(), peak memory from
+    K32GetProcessMemoryInfo (ctypes); context switches are not available
+    from the standard library on Windows and are logged as null.
+
 Usage:
-    python3 -u task1_mc.py --quick     # ~1-2 min smoke test -> logs/task1_quick.jsonl
-    python3 -u task1_mc.py             # full run (~45-55 min) -> logs/task1.jsonl
-    python3 -u task1_mc.py --n1 N      # skip calibration and reuse a known N1
+    python -u task1_mc.py --quick     # ~1-2 min smoke test -> logs/task1_quick.jsonl
+    python -u task1_mc.py             # full run (~45-55 min) -> logs/task1.jsonl
+                                      #   + logs/task1_console.txt
+    python -u task1_mc.py --n1 N      # skip calibration and reuse a known N1
 
 Python standard library only.
 """
@@ -25,17 +32,58 @@ import json
 import math
 import multiprocessing as mp
 import os
+import platform
 import random
-import resource
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
+
+try:
+    import resource              # Linux / macOS
+except ImportError:              # Windows
+    resource = None
+
+IS_WINDOWS = os.name == "nt"
+
+if IS_WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    class _PMC(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.GetCurrentProcess.argtypes = []
+    _k32.GetCurrentProcess.restype = wintypes.HANDLE
+    _k32.K32GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(_PMC), wintypes.DWORD]
+    _k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+
+    def _win_memory():
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        ok = _k32.K32GetProcessMemoryInfo(
+            _k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)
+        if not ok:
+            return None, None
+        return pmc.PeakWorkingSetSize, pmc.PageFaultCount
+
 
 P_LIST = (1, 2, 4, 8)
 STEPS = 16                      # time steps per Brownian path
 BLOCK = 4096                    # samples per exactly-rounded partial sum
 EXACT = 1.0 / math.sqrt(math.cosh(1.0))
-RSS_UNIT = "bytes" if sys.platform == "darwin" else "KiB"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(BASE_DIR, "logs")
 
@@ -44,10 +92,11 @@ def get_login():
     try:
         return os.getlogin(), "os.getlogin"
     except OSError:  # e.g. no controlling terminal (some IDEs / tmux setups)
-        return (os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown"), "env"
+        return (os.environ.get("USER") or os.environ.get("USERNAME")
+                or os.environ.get("LOGNAME") or "unknown"), "env"
 
 
-NODENAME = os.uname().nodename
+NODENAME = os.uname().nodename if hasattr(os, "uname") else platform.node()
 LOGIN, LOGIN_SOURCE = get_login()
 
 
@@ -56,18 +105,41 @@ def worker_seed_hex(worker_id):
     return hashlib.sha256(f"{NODENAME}:{LOGIN}:{worker_id}".encode()).hexdigest()
 
 
-def rusage(who):
-    r = resource.getrusage(who)
+def rusage(who="self"):
+    """Kernel resource counters for this process ('self') or its reaped children."""
+    if resource is not None:
+        r = resource.getrusage(
+            resource.RUSAGE_SELF if who == "self" else resource.RUSAGE_CHILDREN)
+        return {
+            "utime_s": r.ru_utime,
+            "stime_s": r.ru_stime,
+            "maxrss": r.ru_maxrss,
+            "maxrss_unit": "bytes" if sys.platform == "darwin" else "KiB",
+            "nvcsw": r.ru_nvcsw,
+            "nivcsw": r.ru_nivcsw,
+            "minflt": r.ru_minflt,
+            "majflt": r.ru_majflt,
+            "backend": "resource.getrusage",
+        }
+    if who != "self":
+        return None  # Windows has no RUSAGE_CHILDREN equivalent in the stdlib
+    t = os.times()
+    peak, faults = _win_memory()
     return {
-        "utime_s": r.ru_utime,
-        "stime_s": r.ru_stime,
-        "maxrss": r.ru_maxrss,
-        "maxrss_unit": RSS_UNIT,
-        "nvcsw": r.ru_nvcsw,
-        "nivcsw": r.ru_nivcsw,
-        "minflt": r.ru_minflt,
-        "majflt": r.ru_majflt,
+        "utime_s": t.user,
+        "stime_s": t.system,
+        "maxrss": peak,
+        "maxrss_unit": "bytes",
+        "nvcsw": None,
+        "nivcsw": None,
+        "minflt": faults,
+        "majflt": None,
+        "backend": "os.times+K32GetProcessMemoryInfo",
     }
+
+
+def loadavg():
+    return list(os.getloadavg()) if hasattr(os, "getloadavg") else None
 
 
 def ns_to_s(ns):
@@ -79,7 +151,7 @@ def ns_to_s(ns):
 # --------------------------------------------------------------------------
 def mc_worker(worker_id, n_samples, seed_hex, steps):
     t_start = time.perf_counter_ns()
-    ru_start = rusage(resource.RUSAGE_SELF)
+    ru_start = rusage("self")
 
     rng = random.Random(int(seed_hex, 16))
     gauss = rng.gauss
@@ -114,7 +186,7 @@ def mc_worker(worker_id, n_samples, seed_hex, steps):
     ).hexdigest()
 
     t_end = time.perf_counter_ns()
-    ru_end = rusage(resource.RUSAGE_SELF)
+    ru_end = rusage("self")
     return {
         "worker_id": worker_id,
         "pid": os.getpid(),
@@ -200,9 +272,9 @@ def run_trial(p, n1, steps):
         "abs_error": abs(mean - EXACT),
         "state_sha256": state_digest,
         "workers": results,
-        "parent_rusage_self": rusage(resource.RUSAGE_SELF),
-        "parent_rusage_children_cumulative": rusage(resource.RUSAGE_CHILDREN),
-        "loadavg": list(os.getloadavg()),
+        "parent_rusage_self": rusage("self"),
+        "parent_rusage_children_cumulative": rusage("children"),
+        "loadavg": loadavg(),
     }
 
 
@@ -223,6 +295,24 @@ class JsonlLog:
         self.f.close()
 
 
+class Tee:
+    """Mirror everything printed to the terminal into a console log file."""
+    def __init__(self, path, stream):
+        self.f = open(path, "w", encoding="utf-8")
+        self.stream = stream
+
+    def write(self, s):
+        self.stream.write(s)
+        self.f.write(s)
+
+    def flush(self):
+        self.stream.flush()
+        self.f.flush()
+
+    def close(self):
+        self.f.close()
+
+
 # --------------------------------------------------------------------------
 # Calibration: find N1 so that T1(N1) is inside [lo, hi] seconds
 # --------------------------------------------------------------------------
@@ -236,7 +326,7 @@ def calibrate(log, lo, hi, target, probe_min_s):
         log.write({"kind": "calibration_probe", "task": "task1_mc", "n": n,
                    "elapsed_s": el, "rate_paths_per_s": n / el,
                    "pid": os.getpid(), "wall_unix": time.time()})
-        print(f"  probe n={n:>10,d}  {el:8.3f} s  ({n / el:,.0f} paths/s)")
+        print(f"  probe n={n:>10,d}  {el:8.3f} s  ({n / el:,.0f} paths/s)", flush=True)
         if el >= probe_min_s:
             break
         n *= 2
@@ -248,7 +338,8 @@ def calibrate(log, lo, hi, target, probe_min_s):
         ok = lo <= rec["T_p_s"] <= hi
         rec.update(kind="calibration_check", attempt=attempt, accepted=ok)
         log.write(rec)
-        print(f"    T1 = {rec['T_p_s']:.2f} s -> {'ACCEPTED' if ok else 'adjusting N1'}")
+        print(f"    T1 = {rec['T_p_s']:.2f} s -> {'ACCEPTED' if ok else 'adjusting N1'}",
+              flush=True)
         if ok:
             return n1
         n1 = max(1000, int(n1 * target / rec["T_p_s"]))
@@ -275,24 +366,30 @@ def main():
         log_name = "task1.jsonl"
 
     os.makedirs(LOG_DIR, exist_ok=True)
+    tee = None
+    if not args.quick:
+        tee = Tee(os.path.join(LOG_DIR, "task1_console.txt"), sys.stdout)
+        sys.stdout = tee
     log = JsonlLog(os.path.join(LOG_DIR, log_name))
     script_t0 = time.perf_counter_ns()
 
     ncpu = os.cpu_count() or 1
-    u = os.uname()
+    u = platform.uname()
     meta = {
         "kind": "meta",
         "task": "task1_mc",
         "created_unix": time.time(),
         "python": sys.version,
         "platform": sys.platform,
-        "uname": {"sysname": u.sysname, "nodename": u.nodename,
-                  "release": u.release, "version": u.version, "machine": u.machine},
+        "uname": {"system": u.system, "node": u.node, "release": u.release,
+                  "version": u.version, "machine": u.machine},
         "cpu_count": ncpu,
         "sched_affinity": (len(os.sched_getaffinity(0))
                            if hasattr(os, "sched_getaffinity") else None),
         "start_method": mp.get_start_method(),
+        "telemetry_backend": rusage("self")["backend"],
         "parent_pid": os.getpid(),
+        "nodename": NODENAME,
         "login": LOGIN,
         "login_source": LOGIN_SOURCE,
         "p_list": list(P_LIST),
@@ -304,8 +401,9 @@ def main():
     }
     log.write(meta)
 
-    print(f"Task 1 | host={NODENAME} user={LOGIN} cpus={ncpu} "
+    print(f"Task 1 | host={NODENAME} user={LOGIN} cpus={ncpu} os={u.system} "
           f"start_method={meta['start_method']} log=logs/{log_name}")
+    print(f"Telemetry backend: {meta['telemetry_backend']}")
     if ncpu < max(P_LIST):
         print(f"NOTE: only {ncpu} logical CPUs; p={max(P_LIST)} will be oversubscribed "
               f"(that is a valid finding, just mention it).")
@@ -321,7 +419,7 @@ def main():
         n1 = calibrate(log, lo, hi, target, probe_min)
     log.write({"kind": "calibration_result", "task": "task1_mc", "n1": n1,
                "wall_unix": time.time()})
-    print(f"[calibration] N1 = {n1:,d} paths per worker\n")
+    print(f"[calibration] N1 = {n1:,d} paths per worker\n", flush=True)
 
     # ---- weak-scaling trials
     trial_recs = []
@@ -339,7 +437,7 @@ def main():
                   f"Tpar={rec['T_parallel_s']:.2f}  Tred={rec['T_reduce_s']:.4f}  "
                   f"alpha={rec['alpha_p']:.6f}  S={rec['S_scaled']:.4f}  "
                   f"est={rec['estimate']:.6f}+-{rec['stderr']:.6f}  "
-                  f"sha={rec['state_sha256'][:12]}")
+                  f"sha={rec['state_sha256'][:12]}", flush=True)
 
     # ---- summary per p
     p1 = [r["T_p_s"] for r in trial_recs if r["p"] == 1]
@@ -389,6 +487,10 @@ def main():
     print(f"\nTrial execution: {exec_total:.1f} s, calibration: {calib_time:.1f} s, "
           f"script wall time: {wall / 60:.1f} min")
     print(f"Log written to {log.path}")
+
+    if tee is not None:
+        sys.stdout = tee.stream
+        tee.close()
 
 
 if __name__ == "__main__":
